@@ -51,6 +51,12 @@ public sealed class VaultEntry
     [JsonPropertyName("added_at")] public DateTimeOffset AddedAt { get; set; } = DateTimeOffset.UtcNow;
     [JsonPropertyName("auto_confirm")] public AutoConfirmRules AutoConfirm { get; set; } = new();
 
+    /// <summary>
+    /// The authenticator was added (secrets saved) but never activated with the SMS/e-mail code, so Steam does not
+    /// accept its codes or confirmations yet. Cleared once activation succeeds.
+    /// </summary>
+    [JsonPropertyName("pending_activation")][JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool PendingActivation { get; set; }
+
     [JsonIgnore] public string DisplayName => AccountName ?? SteamId.ToString();
 }
 

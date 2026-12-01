@@ -7,7 +7,7 @@ A cross-platform (Windows and Linux) rewrite of [Steam Desktop Authenticator](ht
 - Trade confirmations work again after Steam's July 2025 Trade Protection change.
 - The core is a library your own programs can use.
 
-Current version: **2.7.0** ([CHANGELOG](docs/project/CHANGELOG.md)).
+Current version: **2.7.1** ([CHANGELOG](docs/project/CHANGELOG.md)).
 
 > Use at your own risk. Whoever holds your maFile and its passphrase controls your Steam account. Keep the passphrase strong and the revocation code written down.
 

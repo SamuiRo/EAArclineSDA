@@ -10,6 +10,8 @@ public sealed partial class AccountItem(ulong steamId, string name) : Observable
 
     [ObservableProperty][NotifyPropertyChangedFor(nameof(HasPending))] private int _pending;
     [ObservableProperty] private bool _needsLogin;
+    /// <summary>Added but never activated on Steam (codes are not valid yet).</summary>
+    [ObservableProperty] private bool _notActivated;
     [ObservableProperty][NotifyPropertyChangedFor(nameof(HasAutoConfirm))] private string _autoConfirm = "Off";
 
     public bool HasPending => Pending > 0;

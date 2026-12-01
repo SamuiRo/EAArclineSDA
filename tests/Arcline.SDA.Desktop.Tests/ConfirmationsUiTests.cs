@@ -186,6 +186,37 @@ public class ConfirmationsUiTests
     }
 
     [AvaloniaFact]
+    public async Task NotActivatedAccount_IsDetectedFromSteam_ShownAndSkippedByPolling()
+    {
+        var (vm, fake, w) = Create();
+        // The user's case: cancelled the SMS step in an older version, so the vault has no "pending" flag,
+        // but Steam answers "not set up to receive mobile confirmations".
+        fake.Acc0List = """{"success":false,"message":"You are not set up to receive mobile confirmations"}""";
+        vm.Start();
+        await Settle(vm);
+
+        var acc0 = vm.Accounts.Single(a => a.Name == "acc0");
+        Assert.True(acc0.NotActivated);
+        Assert.Contains("Finish activation", vm.ConfirmationsError);
+        Assert.True(vm.FinishActivationCommand.CanExecute(null));
+        Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "screenshots"));
+        Dispatcher.UIThread.RunJobs();
+        w.CaptureRenderedFrame()?.Save(Path.Combine(AppContext.BaseDirectory, "screenshots", "not-activated.png"));
+
+        fake.Calls.Clear();
+        await vm.PollAsync();
+        Assert.DoesNotContain(fake.Calls, c => c.Contains("a=76561198000000000", StringComparison.Ordinal)); // skipped
+
+        // Once Steam lists confirmations again (activated elsewhere / finished), the state clears.
+        fake.Acc0List = """{"success":true,"conf":[]}""";
+        await vm.RefreshConfirmationsCommand.ExecuteAsync(null);
+        await Settle(vm);
+        Assert.False(acc0.NotActivated);
+        vm.Dispose();
+        w.Close();
+    }
+
+    [AvaloniaFact]
     public async Task AllAccountsMode_MergesAndRespondsPerAccount()
     {
         var (vm, fake, w) = Create();

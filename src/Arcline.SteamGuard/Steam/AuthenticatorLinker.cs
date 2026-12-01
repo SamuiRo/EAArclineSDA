@@ -14,7 +14,21 @@ public sealed class AuthenticatorLinker(SteamHttp http, SteamTime time, SessionD
     public enum LinkResult { MustProvidePhoneNumber, MustConfirmEmail, AwaitingFinalization, AuthenticatorPresent, FailureAddingPhone, RateLimited, GeneralFailure }
     public enum FinalizeResult { Success, BadCode, UnableToGenerateCorrectCodes, RateLimited, GeneralFailure }
 
-    public string DeviceId { get; } = "android:" + Guid.NewGuid();
+    public string DeviceId { get; private set; } = "android:" + Guid.NewGuid();
+
+    /// <summary>
+    /// Continues an activation that was interrupted (e.g. the code dialog was cancelled): the authenticator was added
+    /// and saved but never finalized. Use <see cref="FinalizeAsync"/>, or <see cref="ResendActivationCodeAsync"/> for a new code.
+    /// </summary>
+    public static AuthenticatorLinker ForPendingAccount(SteamHttp http, SteamTime time, SteamGuardAccount pending)
+    {
+        var session = pending.Session ?? throw new SteamGuardException("This maFile has no session. Log in again first.");
+        return new AuthenticatorLinker(http, time, session)
+        {
+            DeviceId = string.IsNullOrEmpty(pending.DeviceId) ? "android:" + Guid.NewGuid() : pending.DeviceId,
+            LinkedAccount = pending,
+        };
+    }
     public string? PhoneNumber { get; set; }
     public string? PhoneCountryCode { get; set; }
     public string? ConfirmationEmailAddress { get; private set; }

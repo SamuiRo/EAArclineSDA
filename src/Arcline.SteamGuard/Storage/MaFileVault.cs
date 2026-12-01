@@ -126,6 +126,17 @@ public sealed class MaFileVault : IAccountStateStore, IDisposable
 
     public bool ShouldAutoConfirm(ulong steamId, Models.Confirmation c) => GetEntry(steamId)?.AutoConfirm.Allows(c) ?? false;
 
+    public void SetPendingActivation(ulong steamId, bool pending)
+    {
+        lock (_sync)
+        {
+            var e = Index.Accounts.FirstOrDefault(a => a.SteamId == steamId);
+            if (e is null || e.PendingActivation == pending) return;
+            e.PendingActivation = pending;
+            SaveIndex();
+        }
+    }
+
     public static bool Exists(string directory) => File.Exists(Path.Combine(directory, IndexFileName));
 
     public static MaFileVault Create(string directory, string passphrase, int iterations = MaFileEnvelope.DefaultIterations)

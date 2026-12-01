@@ -34,12 +34,18 @@ public sealed class ConfirmationService(SteamHttp http, SteamTime time, SessionS
             resp = await FetchListAsync(account, ct).ConfigureAwait(false);
             if (resp.NeedAuth) throw new SessionExpiredException(account.DisplayName);
         }
+        if (!resp.Success && IsNotSetUpMessage(resp.Message, resp.Detail))
+            throw new AuthenticatorNotActiveException((resp.Message + " " + resp.Detail).Trim());
         if (!resp.Success)
             throw new SteamApiException(string.IsNullOrWhiteSpace(resp.Message)
                 ? "Steam refused to list confirmations (is this authenticator still active on the account?)."
                 : resp.Message + (string.IsNullOrWhiteSpace(resp.Detail) ? "" : " " + resp.Detail));
         return resp.Confirmations ?? [];
     }
+
+    /// <summary>Steam's text when this device is not (or no longer) the account's mobile authenticator.</summary>
+    internal static bool IsNotSetUpMessage(string? message, string? detail) =>
+        $"{message} {detail}".Contains("not set up to receive mobile confirmations", StringComparison.OrdinalIgnoreCase);
 
     public Task<IReadOnlyList<ConfirmationOutcome>> AcceptAsync(SteamGuardAccount account, IReadOnlyCollection<Confirmation> confirmations, CancellationToken ct = default)
         => RespondAsync(account, confirmations, accept: true, ct);

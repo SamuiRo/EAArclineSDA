@@ -122,6 +122,41 @@ public class LinkingTests
     }
 
     [Fact]
+    public async Task PendingAccount_CanBeFinalizedLater_WithItsOwnSecretsAndDevice()
+    {
+        var pending = TestData.Account();
+        pending.FullyEnrolled = false;
+        var fake = new FakeApi((path, _) => path.Contains("Finalize", StringComparison.Ordinal)
+            ? ("{\"response\":{\"status\":2,\"success\":true,\"want_more\":false}}", 1)
+            : ("{}", 1));
+        var http = new SteamHttp(fake);
+        var linker = AuthenticatorLinker.ForPendingAccount(http, new SteamTime(http), pending);
+
+        Assert.Equal(pending.DeviceId, linker.DeviceId);
+        Assert.Same(pending, linker.LinkedAccount);
+        Assert.Equal(AuthenticatorLinker.FinalizeResult.Success, await linker.FinalizeAsync("ABCDE"));
+        Assert.True(pending.FullyEnrolled);
+    }
+
+    [Fact]
+    public void Vault_PendingActivationFlag_IsPersisted_AndOmittedWhenFalse()
+    {
+        var dir = TestData.TempDir();
+        using (var v = MaFileVault.Create(dir, "pending flag pass", MaFileEnvelope.MinIterations))
+        {
+            v.Save(TestData.Account(5, "p"));
+            v.SetPendingActivation(5, true);
+        }
+        Assert.Contains("pending_activation", File.ReadAllText(Path.Combine(dir, "vault.json")));
+        using (var v = MaFileVault.Open(dir))
+        {
+            Assert.True(v.GetEntry(5)!.PendingActivation);
+            v.SetPendingActivation(5, false);
+        }
+        Assert.DoesNotContain("pending_activation", File.ReadAllText(Path.Combine(dir, "vault.json")));
+    }
+
+    [Fact]
     public void Vault_Reorder_IsPersisted_AndKeepsUnlistedAccounts()
     {
         var dir = TestData.TempDir();

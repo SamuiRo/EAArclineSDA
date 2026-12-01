@@ -14,6 +14,7 @@ public class ConfirmationTests
         public bool Acknowledged { get; set; }
         public bool RequireAck { get; set; } = true;
         public bool ListNeedsAuthOnce { get; set; }
+        public bool NotSetUp { get; set; }
         public int Refreshes { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -44,6 +45,7 @@ public class ConfirmationTests
         private string List()
         {
             if (ListNeedsAuthOnce) { ListNeedsAuthOnce = false; return "{\"success\":false,\"needauth\":true}"; }
+            if (NotSetUp) return """{"success":false,"message":"You are not set up to receive mobile confirmations","detail":"Before you can receive confirmations on this device, you will need to enable this phone as a Steam Guard Mobile Authenticator."}""";
             return """{"success":true,"conf":[{"type":2,"type_name":"Trade Offer","id":"111","creator_id":"999","nonce":"222","creation_time":1731840000,"headline":"Trade with X","summary":["You will give 1 item"],"accept":"Send Offer","cancel":"Cancel"}]}""";
         }
 
@@ -145,6 +147,15 @@ public class ConfirmationTests
         var list = await svc.GetAsync(TestData.Account());
         Assert.Single(list);
         Assert.Equal(1, fake.Refreshes);
+    }
+
+    [Fact]
+    public async Task NotActivatedAuthenticator_IsReportedAsSuch()
+    {
+        var (svc, fake, _) = Create();
+        fake.NotSetUp = true;
+        var ex = await Assert.ThrowsAsync<AuthenticatorNotActiveException>(() => svc.GetAsync(TestData.Account()));
+        Assert.Contains("not set up", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

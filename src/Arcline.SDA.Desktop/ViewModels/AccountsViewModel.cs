@@ -109,7 +109,7 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
             try
             {
                 _cache[e.SteamId] = Vault.Load(e.SteamId);
-                Accounts.Add(new AccountItem(e.SteamId, e.DisplayName) { AutoConfirm = e.AutoConfirm.ToString() });
+                Accounts.Add(new AccountItem(e.SteamId, e.DisplayName) { AutoConfirm = e.AutoConfirm.ToString(), NotActivated = e.PendingActivation });
             }
             catch (SteamGuardException ex)
             {
@@ -279,12 +279,19 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
                     var list = await Client.Confirmations.GetAsync(acc);
                     item.Pending = list.Count;
                     item.NeedsLogin = false;
+                    MarkActivated(item);
                     loaded.AddRange(list.Select(c => Track(new ConfirmationItem(c, item, ShowAllAccounts) { IsSelected = keepSelected.Contains(c.Id) })));
                 }
                 catch (SessionExpiredException)
                 {
                     item.NeedsLogin = true;
                     problems.Add(ShowAllAccounts ? $"{item.Name}: session expired, use \"Log in again\"." : "Session expired. Use \"Log in again\".");
+                }
+                catch (AuthenticatorNotActiveException)
+                {
+                    item.NotActivated = true;
+                    problems.Add((ShowAllAccounts ? $"{item.Name}: " : "") +
+                        "This authenticator is not active on Steam yet (the activation code was never confirmed), so it has no confirmations and its codes don't work. Use \"Finish activation\".");
                 }
                 catch (SteamGuardException ex) { problems.Add(ShowAllAccounts ? $"{item.Name}: {ex.Message}" : ex.Message); }
                 if (version != _loadVersion) return; // a newer refresh (or account switch) superseded this one
@@ -403,7 +410,7 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
             var refreshVisible = false;
             foreach (var item in targets)
             {
-                if (!_cache.TryGetValue(item.SteamId, out var acc) || item.NeedsLogin) continue;
+                if (!_cache.TryGetValue(item.SteamId, out var acc) || item.NeedsLogin || item.NotActivated) continue;
                 try
                 {
                     var list = await Client.Confirmations.GetAsync(acc);
@@ -432,6 +439,11 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
                 {
                     item.NeedsLogin = true;
                     _dialogs.Notify(item.Name, "Session expired. Select the account and use \"Log in again\".", NotificationType.Warning);
+                }
+                catch (AuthenticatorNotActiveException)
+                {
+                    item.NotActivated = true;
+                    _dialogs.Notify(item.Name, "Authenticator not active on Steam. Select the account and use \"Finish activation\".", NotificationType.Warning);
                 }
                 catch (SteamGuardException) { /* transient; next tick retries */ }
                 if (targets.Count > 1) await Task.Delay(750); // be gentle with Steam when checking many accounts
@@ -612,50 +624,90 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
             var acc = linker.LinkedAccount!;
             acc.AccountName ??= creds.Value.User;
             Vault.Save(acc); // persist the secrets (encrypted) before finalizing
+            Vault.SetPendingActivation(acc.SteamId, true);
             await _dialogs.AlertAsync("Revocation code",
                 "Write this revocation code down and keep it safe. It is the only way to remove the authenticator if you lose this vault.", acc.RevocationCode);
 
-            // One dialog for both codes. It stays open on mistakes and can ask Steam to send the code again.
-            var done = await _dialogs.CodeEntryAsync("Activate authenticator",
+            await ActivateAsync(linker, creds.Value.User,
                 $"Steam sent an activation code to {linker.CodeDestination}.\n\n" +
-                "Enter it, and type your revocation code to prove you saved it. If nothing arrives within a few minutes, press \"Resend code\".",
-                [new Dialogs.EntryField("Activation code"), new Dialogs.EntryField("Revocation code (R12345)")],
-                submit: async values =>
-                {
-                    if (!string.Equals(values[1], acc.RevocationCode, StringComparison.OrdinalIgnoreCase))
-                        return $"The revocation code does not match. It is {acc.RevocationCode}: write it down.";
-                    return await linker.FinalizeAsync(values[0]) switch
-                    {
-                        AuthenticatorLinker.FinalizeResult.Success => null,
-                        AuthenticatorLinker.FinalizeResult.BadCode => "Steam says that activation code is wrong. Check it, or press \"Resend code\".",
-                        AuthenticatorLinker.FinalizeResult.RateLimited => AuthenticatorLinker.RateLimitMessage,
-                        var f => $"Activation failed ({f}: {linker.LastError}). You can try again or resend the code.",
-                    };
-                },
-                resend: async () =>
-                {
-                    var problem = await linker.ResendActivationCodeAsync();
-                    if (problem is not null) return new Dialogs.ResendResult(false, problem);
-                    acc = linker.LinkedAccount!;
-                    acc.AccountName ??= creds.Value.User;
-                    Vault.Save(acc); // the pending authenticator was re-issued: keep the new secrets
-                    return new Dialogs.ResendResult(true,
-                        $"A new code was sent to {linker.CodeDestination}.\nIMPORTANT: Steam issued a NEW revocation code: {acc.RevocationCode}. Write this one down.");
-                },
-                submitText: "Activate");
-
-            if (done is null)
-            {
-                Status = "Not activated. The encrypted maFile stays in the vault, but the authenticator is NOT active on Steam yet.";
-                ReloadAccounts(acc.SteamId);
-                return;
-            }
-            Vault.Save(acc);
-            ReloadAccounts(acc.SteamId);
-            Status = $"Authenticator linked for {acc.AccountName}.";
+                "Enter it, and type your revocation code to prove you saved it. If nothing arrives within a few minutes, press \"Resend code\".");
         }
         catch (OperationCanceledException) { Status = "Cancelled."; }
         catch (SteamGuardException ex) { Status = ""; await _dialogs.AlertAsync("Add authenticator", ex.Message); }
+    }
+
+    /// <summary>
+    /// The activation step (code + revocation check), shared by "Add authenticator" and "Finish activation".
+    /// It stays open on mistakes, can resend the code, and keeps the vault in sync with Steam's pending authenticator.
+    /// </summary>
+    private async Task ActivateAsync(AuthenticatorLinker linker, string? username, string message)
+    {
+        var acc = linker.LinkedAccount!;
+        var done = await _dialogs.CodeEntryAsync("Activate authenticator", message,
+            [new Dialogs.EntryField("Activation code"), new Dialogs.EntryField("Revocation code (R12345)")],
+            submit: async values =>
+            {
+                if (!string.Equals(values[1], acc.RevocationCode, StringComparison.OrdinalIgnoreCase))
+                    return $"The revocation code does not match. It is {acc.RevocationCode}: write it down.";
+                return await linker.FinalizeAsync(values[0]) switch
+                {
+                    AuthenticatorLinker.FinalizeResult.Success => null,
+                    AuthenticatorLinker.FinalizeResult.BadCode => "Steam says that activation code is wrong or expired. Check it, or press \"Resend code\".",
+                    AuthenticatorLinker.FinalizeResult.RateLimited => AuthenticatorLinker.RateLimitMessage,
+                    var f => $"Activation failed ({f}: {linker.LastError}). You can try again or resend the code.",
+                };
+            },
+            resend: async () =>
+            {
+                var problem = await linker.ResendActivationCodeAsync();
+                if (problem is not null) return new Dialogs.ResendResult(false, problem);
+                acc = linker.LinkedAccount!;
+                acc.AccountName ??= username;
+                Vault.Save(acc); // the pending authenticator was re-issued: keep the new secrets
+                Vault.SetPendingActivation(acc.SteamId, true);
+                return new Dialogs.ResendResult(true,
+                    $"A new code was sent to {linker.CodeDestination}.\nIMPORTANT: Steam issued a NEW revocation code: {acc.RevocationCode}. Write this one down.");
+            },
+            submitText: "Activate");
+
+        if (done is null)
+        {
+            Status = "Not activated yet. Use \"Finish activation\" on the account when you have the code.";
+            ReloadAccounts(acc.SteamId);
+            return;
+        }
+        Vault.Save(acc); // FullyEnrolled = true
+        Vault.SetPendingActivation(acc.SteamId, false);
+        ReloadAccounts(acc.SteamId);
+        Status = $"Authenticator activated for {acc.AccountName}.";
+        await RefreshConfirmationsAsync();
+    }
+
+    /// <summary>Steam listed confirmations, so the authenticator is active: clear any "not active" state.</summary>
+    private void MarkActivated(AccountItem item)
+    {
+        if (item.NotActivated) item.NotActivated = false;
+        Vault.SetPendingActivation(item.SteamId, false);
+    }
+
+    /// <summary>Resumes an activation that was cancelled or interrupted (the account shows "not active").</summary>
+    [RelayCommand]
+    private async Task FinishActivationAsync()
+    {
+        if (Current is not { } acc) return;
+        try
+        {
+            Status = "Checking the session...";
+            await Client.Sessions.EnsureFreshAsync(acc);
+            var linker = AuthenticatorLinker.ForPendingAccount(Client.Http, Client.Time, acc);
+            Status = "";
+            await ActivateAsync(linker, acc.AccountName,
+                "Finish activating this authenticator.\n\n" +
+                "Enter the activation code Steam sent (by SMS, in Viber/Telegram/WhatsApp, or by e-mail) and your revocation code. " +
+                "Codes expire after a while: if you don't have a fresh one, press \"Resend code\" (Steam then issues a new revocation code too).");
+        }
+        catch (SessionExpiredException) { Status = ""; await _dialogs.AlertAsync("Finish activation", "The session for this account expired. Use \"Log in again\" first, then Finish activation."); }
+        catch (SteamGuardException ex) { Status = ""; await _dialogs.AlertAsync("Finish activation", ex.Message); }
     }
 
     /// <summary>

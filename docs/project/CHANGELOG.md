@@ -11,6 +11,16 @@ Numbering continues the original SDA (last release 1.0.15). 2.0.0 is a major bec
 
 ## [Unreleased]
 
+## [2.7.1] - 2026-12-01
+
+### Fixed
+- **An authenticator whose activation was cancelled was stuck.** If you closed the SMS/activation step, the account stayed in the list and showed codes, but Steam answered "You are not set up to receive mobile confirmations" and there was no way to continue. Now:
+  - the account is marked **not active**;
+  - a notice explains why, with *Finish activation…* (the same code window, including *Resend code*) and *Remove from vault…*;
+  - background checking skips the account until it is activated.
+  - Accounts left in this state by older versions are detected from Steam's reply as well.
+- When confirmations load successfully, the "not active" mark clears by itself (for example after activating elsewhere).
+
 ## [2.7.0] - 2026-12-01
 
 ### Added

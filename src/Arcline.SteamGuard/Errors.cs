@@ -10,6 +10,13 @@ public sealed class SessionExpiredException(string accountName)
 public sealed class WrongPassphraseException()
     : SteamGuardException("Wrong passphrase or the encrypted file is corrupted.");
 
+/// <summary>
+/// Steam does not accept this authenticator for confirmations: it was added but never activated with the SMS/e-mail
+/// code, or it was replaced/removed on Steam's side since.
+/// </summary>
+public sealed class AuthenticatorNotActiveException(string steamMessage)
+    : SteamGuardException("This authenticator is not active on Steam. " + steamMessage);
+
 public sealed class SteamApiException(string message, int? httpStatus = null, Exception? inner = null)
     : SteamGuardException(message, inner)
 {

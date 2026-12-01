@@ -39,6 +39,7 @@
         <MenuItem Header="Auto-_confirm..." Command="{Binding EditAutoConfirmCommand}" />
         <Separator />
         <MenuItem Header="_Log in again..." Command="{Binding LoginAgainCommand}" />
+        <MenuItem Header="_Finish activation..." Command="{Binding FinishActivationCommand}" />
         <MenuItem Header="Acknowledge _trade protection notice" Command="{Binding AcknowledgeTradeProtectionCommand}" />
         <MenuItem Header="_Export maFile..." Command="{Binding ExportCommand}" />
         <Separator />
@@ -93,6 +94,8 @@
                     <TextBlock Text="auto" FontSize="11" Margin="6,0,0,0" Opacity="0.7" IsVisible="{Binding HasAutoConfirm}"
                                ToolTip.Tip="{Binding AutoConfirm, StringFormat='Auto-confirm: {0}'}" />
                     <TextBlock Text="login" Foreground="Orange" FontSize="11" Margin="6,0,0,0" IsVisible="{Binding NeedsLogin}" />
+                    <TextBlock Text="not active" Foreground="Orange" FontSize="11" Margin="6,0,0,0" IsVisible="{Binding NotActivated}"
+                               ToolTip.Tip="Added but never activated on Steam: select it and use Finish activation" />
                   </StackPanel>
                   <Border Grid.Column="2" CornerRadius="9" MinWidth="18" Padding="5,0" Margin="6,0,0,0" Background="{DynamicResource SystemAccentColor}" IsVisible="{Binding HasPending}">
                     <TextBlock Text="{Binding Pending}" Foreground="White" FontSize="11" HorizontalAlignment="Center" />
@@ -108,6 +111,17 @@
 
       <!-- Selected account -->
       <DockPanel Grid.Column="1" Margin="0,10,10,10" IsVisible="{Binding HasSelection}">
+        <Border DockPanel.Dock="Top" CornerRadius="8" Padding="12" Margin="0,0,0,8" BorderThickness="1" BorderBrush="Orange"
+                IsVisible="{Binding Selected.NotActivated, FallbackValue=False}">
+          <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+            <TextBlock Grid.ColumnSpan="2" TextWrapping="Wrap" Margin="0,0,0,8"
+                       Text="This authenticator was added but never activated on Steam (the activation code was not confirmed). Until you finish, its codes do not work and it has no confirmations." />
+            <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="6">
+              <Button Classes="accent" Content="Finish activation..." Command="{Binding FinishActivationCommand}" />
+              <Button Content="Remove from vault..." Command="{Binding RemoveAccountCommand}" />
+            </StackPanel>
+          </Grid>
+        </Border>
         <Border DockPanel.Dock="Top" Classes="card">
           <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto">
             <TextBlock Text="{Binding Selected.Name, FallbackValue=''}" FontSize="16" FontWeight="SemiBold" />
