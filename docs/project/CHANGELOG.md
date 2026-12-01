@@ -11,6 +11,24 @@ Numbering continues the original SDA (last release 1.0.15). 2.0.0 is a major bec
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-01
+
+### Added
+- **Approve the sign-in in the Steam app.** If an account is protected by the Steam mobile app, you can approve the login there with one tap instead of typing a code. A "Waiting for approval" window can be cancelled.
+- **Resend code.** Both activating a new authenticator and moving an existing one have a *Resend code* button, with a 30-second cooldown.
+  - When activating, Steam issues a new pending authenticator, so the new revocation code is shown and saved.
+- The code dialogs say where Steam sent the code: the last digits of the phone, plus a note that it can arrive by SMS or in Viber, Telegram or WhatsApp.
+- Clear messages when Steam rate-limits code requests (EResult 84). Previously that looked like "the code never arrived".
+- **Reordering accounts:** drag them in the list, use Alt+Up / Alt+Down, or right-click for *Move to top / bottom* and *Sort A–Z*.
+- Diagnostic lines in the log (`ArclineSDA/logs`): Steam's status codes for login, activation and moving an authenticator. They never include codes, secrets or phone digits.
+
+### Fixed
+- Pressing OK with an empty field, or entering a wrong code, no longer resets the whole flow:
+  - *Confirm* stays disabled until something is typed;
+  - a rejected code shows the reason in the same window and keeps what you typed.
+- The activation code and the revocation-code check are now in one window, instead of two prompts that started over on any mistake.
+- Reordering accounts no longer decrypts every account again.
+
 ## [2.6.0] - 2026-11-19
 
 ### Added

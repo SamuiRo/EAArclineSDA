@@ -11,10 +11,24 @@ public static class CrashLog
 {
     private static readonly Lock Sync = new();
 
-    public static string Directory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create), "ArclineSDA", "logs");
+    public static string Directory => SteamGuard.Platform.AppPaths.Logs;
 
     public static string CurrentFile => Path.Combine(Directory, $"arcline-{DateTime.Now:yyyy-MM-dd}.log");
+
+    /// <summary>One line of diagnostics (Steam status codes, which step was reached). Never secrets.</summary>
+    public static void Info(string message)
+    {
+        try
+        {
+            lock (Sync)
+            {
+                System.IO.Directory.CreateDirectory(Directory);
+                File.AppendAllText(CurrentFile, $"{DateTimeOffset.Now:O} [info] {message}{Environment.NewLine}");
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
 
     public static void Write(string source, Exception ex)
     {

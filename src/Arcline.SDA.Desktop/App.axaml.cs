@@ -83,6 +83,7 @@ public sealed partial class App : Application
     /// </summary>
     private static void InstallErrorHandlers(Services.Dialogs dialogs)
     {
+        SteamGuard.Diagnostics.Message += Services.CrashLog.Info;
         Dispatcher.UIThread.UnhandledException += (_, e) =>
         {
             e.Handled = true;

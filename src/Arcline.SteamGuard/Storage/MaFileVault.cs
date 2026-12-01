@@ -274,6 +274,26 @@ public sealed class MaFileVault : IAccountStateStore, IDisposable
         }
     }
 
+    /// <summary>
+    /// Sets the display order. Accounts are given by SteamID; any not listed keep their relative order after the listed ones.
+    /// </summary>
+    public void Reorder(IReadOnlyList<ulong> order)
+    {
+        lock (_sync)
+        {
+            var rank = order.Select((id, i) => (id, i)).GroupBy(x => x.id).ToDictionary(g => g.Key, g => g.First().i);
+            var sorted = Index.Accounts
+                .Select((e, i) => (e, i))
+                .OrderBy(x => rank.TryGetValue(x.e.SteamId, out var r) ? r : int.MaxValue)
+                .ThenBy(x => x.i)
+                .Select(x => x.e)
+                .ToList();
+            if (sorted.SequenceEqual(Index.Accounts)) return;
+            Index.Accounts = sorted;
+            SaveIndex();
+        }
+    }
+
     public void Move(int from, int to)
     {
         lock (_sync)

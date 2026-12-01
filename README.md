@@ -7,7 +7,7 @@ A cross-platform (Windows and Linux) rewrite of [Steam Desktop Authenticator](ht
 - Trade confirmations work again after Steam's July 2025 Trade Protection change.
 - The core is a library your own programs can use.
 
-Current version: **2.6.0** ([CHANGELOG](docs/project/CHANGELOG.md)).
+Current version: **2.7.0** ([CHANGELOG](docs/project/CHANGELOG.md)).
 
 > Use at your own risk. Whoever holds your maFile and its passphrase controls your Steam account. Keep the passphrase strong and the revocation code written down.
 
@@ -55,7 +55,10 @@ Notes:
   - encrypted with a separate transfer passphrase, or
   - plaintext SDA-compatible JSON, for a one-off import into another tool (delete it afterwards).
 - **Adding a new authenticator** to an account, and removing one.
-- **Moving an existing authenticator** (e.g. from the Steam app) to Arcline with an SMS code. The old one stops working.
+- **Moving an existing authenticator** (e.g. from the Steam app) to Arcline with a code Steam sends to your phone (SMS, Viber, Telegram or WhatsApp). The old one stops working.
+- **Signing in to accounts protected by the Steam app:** approve the login in the app with one tap, or type its code.
+- **Code dialogs that don't lose your input:** a wrong or empty code shows an error in the same window, and *Resend code* asks Steam again.
+- **Account order:** drag accounts in the list, use Alt+Up / Alt+Down, or right-click for *Move to top / bottom* and *Sort A–Z*.
 
 ## Security, honestly
 

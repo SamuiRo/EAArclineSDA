@@ -91,7 +91,7 @@ public class TransferTests
         Assert.Contains("phone number", problem);
 
         var (limited, _) = Create((_, _) => ("""{"response":{}}""", 84));
-        Assert.Contains("rate-limiting", await limited.TransferStartAsync());
+        Assert.Equal(AuthenticatorLinker.RateLimitMessage, await limited.TransferStartAsync());
     }
 
     [Fact]

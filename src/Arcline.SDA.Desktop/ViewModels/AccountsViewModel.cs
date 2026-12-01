@@ -453,7 +453,8 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
         Status = "Logging in...";
         try
         {
-            await Client.ReloginAsync(acc, creds.Value.Password, new GuiLoginPrompts(_dialogs));
+            using var prompts = new GuiLoginPrompts(_dialogs);
+            await Client.ReloginAsync(acc, creds.Value.Password, prompts, prompts.Token);
             item.NeedsLogin = false;
             Status = "Session refreshed.";
             await RefreshConfirmationsAsync();
@@ -483,7 +484,8 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
             {
                 var creds = await _dialogs.CredentialsAsync("Import maFile", "This maFile has no valid session. Log in to finish the import (codes are generated from the file).", acc.AccountName);
                 if (creds is null) return;
-                var session = await Client.Login.LoginAsync(creds.Value.User, creds.Value.Password, new GuiLoginPrompts(_dialogs), acc);
+                using var prompts = new GuiLoginPrompts(_dialogs);
+                var session = await Client.Login.LoginAsync(creds.Value.User, creds.Value.Password, prompts, acc, prompts.Token);
                 acc.Session = session;
                 acc.AccountName ??= creds.Value.User;
             }
@@ -563,8 +565,9 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
         try
         {
             Status = "Logging in...";
-            var prompts = new GuiLoginPrompts(_dialogs, linkingNewAuthenticator: true);
-            var session = await Client.Login.LoginAsync(creds.Value.User, creds.Value.Password, prompts);
+            using var prompts = new GuiLoginPrompts(_dialogs, linkingNewAuthenticator: true);
+            var session = await Client.Login.LoginAsync(creds.Value.User, creds.Value.Password, prompts, null, prompts.Token);
+            prompts.Dispose(); // close the "waiting for approval" window, if any
             var linker = Client.CreateLinker(session);
 
             // Steam asked for a code from another authenticator, so there is one: go straight to moving it here.
@@ -595,6 +598,10 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
                     case AuthenticatorLinker.LinkResult.AuthenticatorPresent:
                         await TransferAuthenticatorAsync(linker, creds.Value.User);
                         return;
+                    case AuthenticatorLinker.LinkResult.RateLimited:
+                        await _dialogs.AlertAsync("Add authenticator", AuthenticatorLinker.RateLimitMessage);
+                        Status = "";
+                        return;
                     default:
                         await _dialogs.AlertAsync("Add authenticator", "Steam refused to add the authenticator. " + linker.LastError);
                         Status = "";
@@ -608,20 +615,39 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
             await _dialogs.AlertAsync("Revocation code",
                 "Write this revocation code down and keep it safe. It is the only way to remove the authenticator if you lose this vault.", acc.RevocationCode);
 
-            while (true)
-            {
-                var code = await _dialogs.PromptAsync("Activation code", linker.ConfirmType == 1 ? "Enter the SMS code Steam sent to your phone:" : "Enter the code Steam e-mailed to you:");
-                if (string.IsNullOrWhiteSpace(code)) { Status = "Not finalized. The encrypted maFile stays in the vault; the authenticator is NOT active yet."; ReloadAccounts(acc.SteamId); return; }
-                var rev = await _dialogs.PromptAsync("Revocation code", "Type the revocation code to prove you saved it:");
-                if (!string.Equals(rev?.Trim(), acc.RevocationCode, StringComparison.OrdinalIgnoreCase))
+            // One dialog for both codes. It stays open on mistakes and can ask Steam to send the code again.
+            var done = await _dialogs.CodeEntryAsync("Activate authenticator",
+                $"Steam sent an activation code to {linker.CodeDestination}.\n\n" +
+                "Enter it, and type your revocation code to prove you saved it. If nothing arrives within a few minutes, press \"Resend code\".",
+                [new Dialogs.EntryField("Activation code"), new Dialogs.EntryField("Revocation code (R12345)")],
+                submit: async values =>
                 {
-                    await _dialogs.AlertAsync("Revocation code", "That does not match. Try again.", acc.RevocationCode);
-                    continue;
-                }
-                var f = await linker.FinalizeAsync(code);
-                if (f == AuthenticatorLinker.FinalizeResult.Success) break;
-                if (f == AuthenticatorLinker.FinalizeResult.BadCode) { await _dialogs.AlertAsync("Activation code", "Wrong code, try again."); continue; }
-                await _dialogs.AlertAsync("Add authenticator", $"Finalizing failed ({f}). Keep your revocation code.", acc.RevocationCode);
+                    if (!string.Equals(values[1], acc.RevocationCode, StringComparison.OrdinalIgnoreCase))
+                        return $"The revocation code does not match. It is {acc.RevocationCode}: write it down.";
+                    return await linker.FinalizeAsync(values[0]) switch
+                    {
+                        AuthenticatorLinker.FinalizeResult.Success => null,
+                        AuthenticatorLinker.FinalizeResult.BadCode => "Steam says that activation code is wrong. Check it, or press \"Resend code\".",
+                        AuthenticatorLinker.FinalizeResult.RateLimited => AuthenticatorLinker.RateLimitMessage,
+                        var f => $"Activation failed ({f}: {linker.LastError}). You can try again or resend the code.",
+                    };
+                },
+                resend: async () =>
+                {
+                    var problem = await linker.ResendActivationCodeAsync();
+                    if (problem is not null) return new Dialogs.ResendResult(false, problem);
+                    acc = linker.LinkedAccount!;
+                    acc.AccountName ??= creds.Value.User;
+                    Vault.Save(acc); // the pending authenticator was re-issued: keep the new secrets
+                    return new Dialogs.ResendResult(true,
+                        $"A new code was sent to {linker.CodeDestination}.\nIMPORTANT: Steam issued a NEW revocation code: {acc.RevocationCode}. Write this one down.");
+                },
+                submitText: "Activate");
+
+            if (done is null)
+            {
+                Status = "Not activated. The encrypted maFile stays in the vault, but the authenticator is NOT active on Steam yet.";
+                ReloadAccounts(acc.SteamId);
                 return;
             }
             Vault.Save(acc);
@@ -639,16 +665,16 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
     private async Task TransferAuthenticatorAsync(AuthenticatorLinker linker, string username)
     {
         if (!await _dialogs.ConfirmAsync("Move authenticator to Arcline",
-                "Steam will text a code to the phone number on this account.\n\n" +
+                "Steam will send a code to the phone number on this account (by SMS, or in Viber/Telegram/WhatsApp).\n\n" +
                 "After you enter it, Arcline becomes the authenticator and the old one (e.g. the Steam app) STOPS WORKING. " +
-                "Steam may also put a temporary hold on trading and the market for this account.\n\nSend the SMS?",
-                "Send SMS", "Cancel"))
+                "Steam may also put a temporary hold on trading and the market for this account.\n\nSend the code?",
+                "Send code", "Cancel"))
         {
             Status = "Cancelled. Nothing was changed on Steam.";
             return;
         }
 
-        Status = "Requesting SMS...";
+        Status = "Requesting the code...";
         var problem = await linker.TransferStartAsync();
         if (problem is not null)
         {
@@ -657,19 +683,25 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
             return;
         }
 
-        for (var attempt = 1; ; attempt++)
-        {
-            var sms = await _dialogs.PromptAsync("Move authenticator",
-                attempt == 1 ? "Enter the code Steam sent by SMS:" : "That code did not work. Enter the SMS code again:");
-            if (string.IsNullOrWhiteSpace(sms)) { Status = "Cancelled. The old authenticator is still active."; return; }
-
-            var r = await linker.TransferFinishAsync(sms);
-            if (r == AuthenticatorLinker.TransferResult.Success) break;
-            if (r == AuthenticatorLinker.TransferResult.BadCode && attempt < 3) continue;
-            Status = "";
-            await _dialogs.AlertAsync("Move authenticator", "Steam did not accept the move. The old authenticator is still active. " + linker.LastError);
-            return;
-        }
+        var done = await _dialogs.CodeEntryAsync("Move authenticator",
+            "Steam sent a code to the phone number on this account. It may arrive as an SMS or in Viber, Telegram or WhatsApp, and can take a few minutes.\n\n" +
+            "Nothing changes on Steam until you confirm. If no code arrives, press \"Resend code\".",
+            [new Dialogs.EntryField("Code from Steam")],
+            submit: async values => await linker.TransferFinishAsync(values[0]) switch
+            {
+                AuthenticatorLinker.TransferResult.Success => null,
+                AuthenticatorLinker.TransferResult.BadCode => "Steam did not accept that code. Check it, or press \"Resend code\".",
+                _ => "Steam did not accept the move (" + linker.LastError + "). The old authenticator is still active; you can try again.",
+            },
+            resend: async () =>
+            {
+                var again = await linker.TransferStartAsync();
+                return again is null
+                    ? new Dialogs.ResendResult(true, "A new code was requested. Use the newest one you receive.")
+                    : new Dialogs.ResendResult(false, again);
+            },
+            submitText: "Move authenticator");
+        if (done is null) { Status = "Cancelled. The old authenticator is still active."; return; }
 
         var acc = linker.LinkedAccount!;
         acc.AccountName ??= username;
@@ -716,18 +748,66 @@ public sealed partial class AccountsViewModel : ObservableObject, IDisposable
         catch (SteamGuardException ex) { await _dialogs.AlertAsync("Remove authenticator", ex.Message); }
     }
 
-    [RelayCommand]
-    private void MoveUp() => Move(-1);
+    // ------------------------------------------------------------------ account order
 
     [RelayCommand]
-    private void MoveDown() => Move(1);
+    private void MoveUp() => MoveSelectedTo(Selected is { } s ? Accounts.IndexOf(s) - 1 : -1);
 
-    private void Move(int delta)
+    [RelayCommand]
+    private void MoveDown() => MoveSelectedTo(Selected is { } s ? Accounts.IndexOf(s) + 1 : -1);
+
+    [RelayCommand]
+    private void MoveToTop() => MoveSelectedTo(0);
+
+    [RelayCommand]
+    private void MoveToBottom() => MoveSelectedTo(Accounts.Count - 1);
+
+    [RelayCommand]
+    private void SortByName()
     {
-        if (Selected is not { } s) return;
-        var idx = Accounts.IndexOf(s);
-        Vault.Move(idx, idx + delta);
-        ReloadAccounts(s.SteamId);
+        var sorted = Accounts.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        ApplyOrder(sorted);
+        Status = "Accounts sorted A-Z.";
+    }
+
+    private void MoveSelectedTo(int index)
+    {
+        if (Selected is { } s) MoveAccount(s, index);
+    }
+
+    /// <summary>Moves an account to a position in the full list (also used by drag and drop).</summary>
+    public void MoveAccount(AccountItem item, int newIndex)
+    {
+        var from = Accounts.IndexOf(item);
+        if (from < 0) return;
+        newIndex = Math.Clamp(newIndex, 0, Accounts.Count - 1);
+        if (newIndex == from) return;
+        var order = Accounts.ToList();
+        order.RemoveAt(from);
+        order.Insert(newIndex, item);
+        ApplyOrder(order);
+    }
+
+    /// <summary>Drag and drop: put <paramref name="item"/> where <paramref name="target"/> is.</summary>
+    public void MoveAccount(AccountItem item, AccountItem target) => MoveAccount(item, Accounts.IndexOf(target));
+
+    /// <summary>Reorders in place (no re-decryption) and saves the order in vault.json.</summary>
+    private void ApplyOrder(IReadOnlyList<AccountItem> order)
+    {
+        var keep = Selected;
+        Vault.Reorder(order.Select(a => a.SteamId).ToList());
+        _filtering = true;
+        try
+        {
+            for (var i = 0; i < order.Count; i++)
+            {
+                var cur = Accounts.IndexOf(order[i]);
+                if (cur != i) Accounts.Move(cur, i);
+            }
+        }
+        finally { _filtering = false; }
+        ApplyFilter();
+        if (keep is not null) Selected = keep;
     }
 
     // ------------------------------------------------------------------ vault

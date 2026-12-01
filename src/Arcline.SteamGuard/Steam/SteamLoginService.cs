@@ -18,6 +18,13 @@ public interface ILoginPrompts
     /// Return null to cancel.
     /// </summary>
     Task<string?> GetDeviceCodeAsync(bool previousCodeWasIncorrect);
+
+    /// <summary>
+    /// The account is protected by another authenticator (e.g. the Steam app) and Steam offers approving this sign-in
+    /// there with one tap. Return true to wait for that approval instead of typing a code (pass a cancellable token to
+    /// <see cref="SteamLoginService.LoginAsync"/> so the user can stop waiting); false to enter a code.
+    /// </summary>
+    Task<bool> PreferAppApprovalAsync() => Task.FromResult(false);
 }
 
 /// <summary>
@@ -82,8 +89,10 @@ public sealed class SteamLoginService(SteamTime time)
         }
         catch (AuthenticationException ex)
         {
+            Diagnostics.Write($"Login failed: EResult {ex.Result}");
             throw new SteamGuardException(ex.Result switch
             {
+                EResult.AccessDenied => "The sign-in was denied in the Steam app.",
                 EResult.InvalidPassword => "Wrong username or password.",
                 EResult.RateLimitExceeded or EResult.AccountLoginDeniedThrottle => "Too many login attempts. Wait a while and try again.",
                 EResult.TwoFactorCodeMismatch or EResult.InvalidLoginAuthCode => "The Steam Guard code was rejected.",
@@ -191,7 +200,17 @@ public sealed class SteamLoginService(SteamTime time)
         /// <summary>The last code handed to SteamKit, so it can be resent if the connection drops.</summary>
         public (string Value, EAuthSessionGuardType Type)? LastCode { get; private set; }
 
-        public Task<bool> AcceptDeviceConfirmationAsync() => Task.FromResult(false);
+        /// <summary>
+        /// SteamKit asks this when Steam offers "approve in the Steam app". With our own maFile we generate the code
+        /// ourselves; otherwise the user chooses between approving in the app (we then poll until approved) and a code.
+        /// </summary>
+        public async Task<bool> AcceptDeviceConfirmationAsync()
+        {
+            if (account?.SharedSecret is { Length: > 0 }) return false;
+            var approve = await prompts.PreferAppApprovalAsync().ConfigureAwait(false);
+            Diagnostics.Write($"Login: Steam offered app approval; user chose {(approve ? "approve in app" : "code")}");
+            return approve;
+        }
 
         public async Task<string> GetDeviceCodeAsync(bool previousCodeWasIncorrect)
         {
@@ -226,6 +245,7 @@ public sealed class SteamLoginService(SteamTime time)
         private async Task<string> HandOverAsync(string code, EAuthSessionGuardType type)
         {
             if (code.Length == 0) throw new OperationCanceledException("Login cancelled.");
+            Diagnostics.Write($"Login: submitting {(type == EAuthSessionGuardType.k_EAuthSessionGuardType_EmailCode ? "e-mail" : "device")} code");
             LastCode = (code, type);
             // The user may have taken minutes to find the code; make sure the connection is alive before SteamKit sends it.
             await conn.EnsureConnectedAsync().ConfigureAwait(false);

@@ -5,6 +5,8 @@
              x:DataType="vm:AccountsViewModel">
   <UserControl.KeyBindings>
     <KeyBinding Gesture="Ctrl+A" Command="{Binding SelectAllCommand}" />
+    <KeyBinding Gesture="Alt+Up" Command="{Binding MoveUpCommand}" />
+    <KeyBinding Gesture="Alt+Down" Command="{Binding MoveDownCommand}" />
   </UserControl.KeyBindings>
   <DockPanel>
     <Menu DockPanel.Dock="Top">
@@ -40,8 +42,11 @@
         <MenuItem Header="Acknowledge _trade protection notice" Command="{Binding AcknowledgeTradeProtectionCommand}" />
         <MenuItem Header="_Export maFile..." Command="{Binding ExportCommand}" />
         <Separator />
-        <MenuItem Header="Move _up" Command="{Binding MoveUpCommand}" />
-        <MenuItem Header="Move _down" Command="{Binding MoveDownCommand}" />
+        <MenuItem Header="Move _up" Command="{Binding MoveUpCommand}" InputGesture="Alt+Up" />
+        <MenuItem Header="Move _down" Command="{Binding MoveDownCommand}" InputGesture="Alt+Down" />
+        <MenuItem Header="Move to _top" Command="{Binding MoveToTopCommand}" />
+        <MenuItem Header="Move to _bottom" Command="{Binding MoveToBottomCommand}" />
+        <MenuItem Header="_Sort all accounts A-Z" Command="{Binding SortByNameCommand}" />
         <Separator />
         <MenuItem Header="_Remove from vault..." Command="{Binding RemoveAccountCommand}" />
         <MenuItem Header="Remove authenticator from Steam..." Command="{Binding DeactivateCommand}" />
@@ -66,7 +71,20 @@
           <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="Import maFile" Command="{Binding ImportMaFileCommand}" />
         </StackPanel>
         <Grid>
-          <ListBox ItemsSource="{Binding FilteredAccounts}" SelectedItem="{Binding Selected}">
+          <ListBox x:Name="AccountList" ItemsSource="{Binding FilteredAccounts}" SelectedItem="{Binding Selected}" DragDrop.AllowDrop="True"
+                   ToolTip.Tip="Drag accounts to reorder them (or Alt+Up / Alt+Down, or right-click)">
+            <ListBox.ContextMenu>
+              <ContextMenu>
+                <MenuItem Header="Move up" Command="{Binding MoveUpCommand}" InputGesture="Alt+Up" />
+                <MenuItem Header="Move down" Command="{Binding MoveDownCommand}" InputGesture="Alt+Down" />
+                <MenuItem Header="Move to top" Command="{Binding MoveToTopCommand}" />
+                <MenuItem Header="Move to bottom" Command="{Binding MoveToBottomCommand}" />
+                <Separator />
+                <MenuItem Header="Sort all accounts A-Z" Command="{Binding SortByNameCommand}" />
+                <Separator />
+                <MenuItem Header="Auto-confirm..." Command="{Binding EditAutoConfirmCommand}" />
+              </ContextMenu>
+            </ListBox.ContextMenu>
             <ListBox.ItemTemplate>
               <DataTemplate DataType="vm:AccountItem">
                 <Grid ColumnDefinitions="*,Auto,Auto">

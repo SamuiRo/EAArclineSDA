@@ -11,8 +11,8 @@ namespace Arcline.SteamGuard.Steam;
 /// </summary>
 public sealed class AuthenticatorLinker(SteamHttp http, SteamTime time, SessionData session)
 {
-    public enum LinkResult { MustProvidePhoneNumber, MustConfirmEmail, AwaitingFinalization, AuthenticatorPresent, FailureAddingPhone, GeneralFailure }
-    public enum FinalizeResult { Success, BadCode, UnableToGenerateCorrectCodes, GeneralFailure }
+    public enum LinkResult { MustProvidePhoneNumber, MustConfirmEmail, AwaitingFinalization, AuthenticatorPresent, FailureAddingPhone, RateLimited, GeneralFailure }
+    public enum FinalizeResult { Success, BadCode, UnableToGenerateCorrectCodes, RateLimited, GeneralFailure }
 
     public string DeviceId { get; } = "android:" + Guid.NewGuid();
     public string? PhoneNumber { get; set; }
@@ -23,7 +23,19 @@ public sealed class AuthenticatorLinker(SteamHttp http, SteamTime time, SessionD
     /// <summary>1 = SMS, 2/3 = e-mail (Steam's confirm_type). Tells the UI where the activation code was sent.</summary>
     public int ConfirmType { get; private set; } = 1;
 
+    /// <summary>Last digits of the phone Steam sent the code to (Steam's phone_number_hint), when it says.</summary>
+    public string? PhoneHint { get; private set; }
+
     public string? LastError { get; private set; }
+
+    /// <summary>EResult 84 (RateLimitExceeded) / 87: Steam stops sending codes for a while after several attempts.</summary>
+    public static bool IsRateLimited(int? eresult) => eresult is 84 or 87;
+
+    /// <summary>Where the activation code went, for the UI.</summary>
+    public string CodeDestination => ConfirmType == 1
+        ? "your phone" + (string.IsNullOrEmpty(PhoneHint) ? "" : $" ending in {PhoneHint}") +
+          ". It may arrive as an SMS or in a messenger such as Viber, Telegram or WhatsApp"
+        : "your e-mail";
 
     private bool _emailSent;
 
@@ -38,7 +50,7 @@ public sealed class AuthenticatorLinker(SteamHttp http, SteamTime time, SessionD
         }
 
         var now = await time.NowAsync(ct).ConfigureAwait(false);
-        var resp = await Call("ITwoFactorService", "AddAuthenticator",
+        var raw = await CallWithResult("ITwoFactorService", "AddAuthenticator",
         [
             new("steamid", session.SteamId.ToString()),
             new("authenticator_time", now.ToString()),
@@ -46,9 +58,19 @@ public sealed class AuthenticatorLinker(SteamHttp http, SteamTime time, SessionD
             new("device_identifier", DeviceId),
             new("sms_phone_id", "1"),
         ], ct).ConfigureAwait(false);
-        if (resp is null) return LinkResult.GeneralFailure;
-
+        var resp = ResponseOf(raw.Body);
         var status = Int(resp, "status");
+        Diagnostics.Write($"AddAuthenticator: eresult={raw.EResult} status={status} confirm_type={Int(resp, "confirm_type")} phone_hint={(Str(resp, "phone_number_hint") is null ? "no" : "yes")}");
+        if (IsRateLimited(raw.EResult) || status == 84)
+        {
+            LastError = $"AddAuthenticator EResult {raw.EResult}, status {status}";
+            return LinkResult.RateLimited;
+        }
+        if (resp is null)
+        {
+            LastError = $"AddAuthenticator EResult {raw.EResult}";
+            return LinkResult.GeneralFailure;
+        }
         if (status == 2)
         {
             if (string.IsNullOrWhiteSpace(PhoneNumber)) return LinkResult.MustProvidePhoneNumber;
@@ -74,8 +96,39 @@ public sealed class AuthenticatorLinker(SteamHttp http, SteamTime time, SessionD
         account.Session = session;
         account.FullyEnrolled = false;
         if (resp.Value.TryGetProperty("confirm_type", out var ctProp) && ctProp.TryGetInt32(out var confirmType)) ConfirmType = confirmType;
+        PhoneHint = Str(resp, "phone_number_hint");
         LinkedAccount = account;
         return LinkResult.AwaitingFinalization;
+    }
+
+    /// <summary>
+    /// "Didn't get the code": asks Steam again. Steam then issues a NEW pending authenticator, so the secrets and the
+    /// revocation code change. Save <see cref="LinkedAccount"/> again and show the new revocation code.
+    /// Returns null on success, otherwise a user-facing reason.
+    /// </summary>
+    public async Task<string?> ResendActivationCodeAsync(CancellationToken ct = default)
+    {
+        var r = await AddAsync(ct).ConfigureAwait(false);
+        return r switch
+        {
+            LinkResult.AwaitingFinalization => null,
+            LinkResult.RateLimited => RateLimitMessage,
+            _ => "Steam did not send a new code (" + (LastError ?? r.ToString()) + "). Wait a few minutes and try again.",
+        };
+    }
+
+    public const string RateLimitMessage =
+        "Steam is temporarily refusing to send more codes to this account (too many attempts). Wait at least an hour, then try again. " +
+        "Codes already sent may still arrive.";
+
+    private static JsonElement? ResponseOf(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.TryGetProperty("response", out var r) && r.ValueKind == JsonValueKind.Object && r.EnumerateObject().Any() ? r.Clone() : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     public async Task<FinalizeResult> FinalizeAsync(string activationCode, CancellationToken ct = default)
@@ -84,7 +137,7 @@ public sealed class AuthenticatorLinker(SteamHttp http, SteamTime time, SessionD
         var t = await time.NowAsync(ct).ConfigureAwait(false);
         for (var tries = 0; tries <= 10; tries++)
         {
-            var resp = await Call("ITwoFactorService", "FinalizeAddAuthenticator",
+            var raw = await CallWithResult("ITwoFactorService", "FinalizeAddAuthenticator",
             [
                 new("steamid", session.SteamId.ToString()),
                 new("authenticator_code", SteamGuardCode.Generate(LinkedAccount.SharedSecret, t)),
@@ -92,9 +145,12 @@ public sealed class AuthenticatorLinker(SteamHttp http, SteamTime time, SessionD
                 new("activation_code", activationCode.Trim()),
                 new("validate_sms_code", "1"),
             ], ct).ConfigureAwait(false);
-            if (resp is null) return FinalizeResult.GeneralFailure;
-
+            var resp = ResponseOf(raw.Body);
             var status = Int(resp, "status");
+            Diagnostics.Write($"FinalizeAddAuthenticator: eresult={raw.EResult} status={status} success={Bool(resp, "success")} want_more={Bool(resp, "want_more")}");
+            if (IsRateLimited(raw.EResult) || status == 84) { LastError = $"EResult {raw.EResult}, status {status}"; return FinalizeResult.RateLimited; }
+            if (resp is null) { LastError = $"FinalizeAddAuthenticator EResult {raw.EResult}"; return FinalizeResult.GeneralFailure; }
+
             if (status == 89) return FinalizeResult.BadCode;
             if (status == 88)
             {
@@ -132,11 +188,12 @@ public sealed class AuthenticatorLinker(SteamHttp http, SteamTime time, SessionD
     public async Task<string?> TransferStartAsync(CancellationToken ct = default)
     {
         var r = await CallWithResult("ITwoFactorService", "RemoveAuthenticatorViaChallengeStart", [], ct).ConfigureAwait(false);
+        Diagnostics.Write($"RemoveAuthenticatorViaChallengeStart: eresult={r.EResult}");
         if (r.IsOk) return null;
         LastError = $"RemoveAuthenticatorViaChallengeStart EResult {r.EResult}";
         return r.EResult switch
         {
-            84 or 87 => "Steam is rate-limiting this request. Wait a while (up to an hour) and try again.",
+            84 or 87 => RateLimitMessage,
             _ => $"Steam refused to start moving the authenticator (EResult {r.EResult}). It requires a phone number on the account; " +
                  "if there is none, remove the old authenticator with its revocation code and add a new one instead.",
         };
@@ -163,6 +220,7 @@ public sealed class AuthenticatorLinker(SteamHttp http, SteamTime time, SessionD
                 token = t.Clone();
         }
         catch (JsonException) { }
+        Diagnostics.Write($"RemoveAuthenticatorViaChallengeContinue: eresult={r.EResult} replacement_token={(token is null ? "no" : "yes")}");
 
         if (!r.IsOk || token is null)
         {

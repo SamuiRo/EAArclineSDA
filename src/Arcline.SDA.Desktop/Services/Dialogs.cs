@@ -151,6 +151,156 @@ public sealed class Dialogs(Func<Window?> owner)
         return next;
     }
 
+    // ---------- code entry that never loses what you typed ----------
+
+    public sealed record EntryField(string Watermark, string? Initial = null);
+
+    /// <summary>Outcome of "Resend code": shown under the fields (green when Ok, red otherwise).</summary>
+    public sealed record ResendResult(bool Ok, string Text);
+
+    /// <summary>
+    /// A dialog for verification codes. It stays open until the code is accepted or the user cancels:
+    /// Confirm is disabled while a field is empty; a rejected code shows the reason and keeps what was typed;
+    /// "Resend code" (when offered) asks Steam again, with a cooldown so Steam's rate limit is not hit.
+    /// Returns the entered values, or null when cancelled.
+    /// </summary>
+    /// <param name="submit">Checks the values; returns null when accepted, or the error to show.</param>
+    public async Task<string[]?> CodeEntryAsync(string title, string message, IReadOnlyList<EntryField> fields,
+        Func<string[], Task<string?>>? submit = null, Func<Task<ResendResult>>? resend = null, string submitText = "Confirm")
+    {
+        var win = new Window
+        {
+            Title = title, SizeToContent = SizeToContent.WidthAndHeight, CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false, MinWidth = 420, MaxWidth = 640,
+        };
+        var panel = new StackPanel { Margin = new Thickness(20), Spacing = 10 };
+        panel.Children.Add(new SelectableTextBlock { Text = message, TextWrapping = TextWrapping.Wrap, MaxWidth = 600 });
+        var boxes = fields.Select(f => new TextBox
+        {
+            Watermark = f.Watermark, Text = f.Initial ?? "", MinWidth = 360,
+            FontFamily = new FontFamily("Consolas,Menlo,DejaVu Sans Mono,monospace"), FontSize = 16,
+        }).ToList();
+        foreach (var b in boxes) panel.Children.Add(b);
+        var info = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 600, IsVisible = false };
+        panel.Children.Add(info);
+        var progress = new ProgressBar { IsIndeterminate = true, IsVisible = false };
+        panel.Children.Add(progress);
+
+        var confirm = new Button { Content = submitText, IsDefault = true, MinWidth = 90, HorizontalContentAlignment = HorizontalAlignment.Center };
+        confirm.Classes.Add("accent");
+        var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 80, HorizontalContentAlignment = HorizontalAlignment.Center };
+        var resendButton = new Button { Content = "Resend code", IsVisible = resend is not null };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(0, 8, 0, 0) };
+        row.Children.Add(resendButton);
+        Grid.SetColumn(confirm, 1);
+        Grid.SetColumn(cancel, 2);
+        confirm.Margin = new Thickness(0, 0, 8, 0);
+        row.Children.Add(confirm);
+        row.Children.Add(cancel);
+        panel.Children.Add(row);
+        win.Content = panel;
+
+        var busy = false;
+        var cooldownUntil = DateTime.MinValue;
+        void Refresh()
+        {
+            confirm.IsEnabled = !busy && boxes.All(b => !string.IsNullOrWhiteSpace(b.Text));
+            var left = (int)Math.Ceiling((cooldownUntil - DateTime.UtcNow).TotalSeconds);
+            resendButton.IsEnabled = !busy && left <= 0;
+            resendButton.Content = left > 0 ? $"Resend code ({left}s)" : "Resend code";
+            foreach (var b in boxes) b.IsEnabled = !busy;
+            progress.IsVisible = busy;
+        }
+        void Show(string text, bool ok)
+        {
+            info.Text = text;
+            info.Foreground = ok ? Brushes.SeaGreen : Brushes.IndianRed;
+            info.IsVisible = true;
+        }
+        foreach (var b in boxes) b.TextChanged += (_, _) => Refresh();
+        var timer = new Avalonia.Threading.DispatcherTimer(TimeSpan.FromSeconds(1), Avalonia.Threading.DispatcherPriority.Background, (_, _) => Refresh());
+        timer.Start();
+
+        string[]? result = null;
+        confirm.Click += async (_, _) =>
+        {
+            if (!confirm.IsEnabled) return;
+            var values = boxes.Select(b => b.Text?.Trim() ?? "").ToArray();
+            if (submit is null) { result = values; win.Close(); return; }
+            busy = true; Refresh();
+            string? error;
+            try { error = await submit(values); }
+            catch (Exception ex) { CrashLog.Write("code-entry", ex); error = ex.Message; }
+            busy = false; Refresh();
+            if (error is null) { result = values; win.Close(); return; }
+            Show(error, ok: false);
+            boxes[0].Focus();
+            boxes[0].SelectAll();
+        };
+        resendButton.Click += async (_, _) =>
+        {
+            if (resend is null) return;
+            busy = true; Refresh();
+            ResendResult r;
+            try { r = await resend(); }
+            catch (Exception ex) { CrashLog.Write("code-resend", ex); r = new ResendResult(false, ex.Message); }
+            busy = false;
+            if (r.Ok) cooldownUntil = DateTime.UtcNow.AddSeconds(30);
+            Refresh();
+            Show(r.Text, r.Ok);
+        };
+        cancel.Click += (_, _) => win.Close();
+        win.Opened += (_, _) => { Refresh(); boxes.FirstOrDefault(b => string.IsNullOrEmpty(b.Text))?.Focus(); };
+        win.Closed += (_, _) => timer.Stop();
+
+        if (Owner.IsVisible) await win.ShowDialog(Owner);
+        else
+        {
+            var tcs = new TaskCompletionSource();
+            win.Closed += (_, _) => tcs.TrySetResult();
+            win.Show();
+            await tcs.Task;
+        }
+        return result;
+    }
+
+    /// <summary>A small non-modal "waiting..." window with a Cancel button. Dispose it to close it.</summary>
+    public IDisposable ShowWaiting(string title, string message, Action onCancel)
+    {
+        var win = new Window
+        {
+            Title = title, SizeToContent = SizeToContent.WidthAndHeight, CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false, MinWidth = 380, MaxWidth = 560,
+        };
+        var cancel = new Button { Content = "Cancel", HorizontalAlignment = HorizontalAlignment.Right, IsCancel = true };
+        var closedByCode = false;
+        cancel.Click += (_, _) => win.Close();
+        win.Closed += (_, _) => { if (!closedByCode) onCancel(); };
+        win.Content = new StackPanel
+        {
+            Margin = new Thickness(20), Spacing = 12,
+            Children =
+            {
+                new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 },
+                new ProgressBar { IsIndeterminate = true },
+                cancel,
+            },
+        };
+        if (Owner.IsVisible) win.Show(Owner); else win.Show();
+        return new Closer(() => { closedByCode = true; win.Close(); });
+    }
+
+    private sealed class Closer(Action close) : IDisposable
+    {
+        private bool _done;
+        public void Dispose()
+        {
+            if (_done) return;
+            _done = true;
+            Avalonia.Threading.Dispatcher.UIThread.Post(close);
+        }
+    }
+
     public async Task<string?> OpenFileAsync(string title, params string[] patterns)
     {
         var files = await Owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
